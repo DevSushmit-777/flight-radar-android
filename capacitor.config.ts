@@ -15,7 +15,7 @@ const config: CapacitorConfig = {
     CapacitorHttp: { enabled: true },
   },
   android: {
-    // Live data comes from https APIs (adsb.lol, Esri basemap tiles,
+    // Live data comes from https APIs (adsb.lol, OpenFreeMap vector tiles + Esri satellite imagery,
     // adsbdb, Wikimedia); no cleartext traffic needed.
     allowMixedContent: false,
   },
