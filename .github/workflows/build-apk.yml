@@ -40,6 +40,14 @@ jobs:
 
       - name: Add Android platform
         run: npx cap add android
+        
+      - name: Set app icon
+        run: |
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+          cp assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+          cp assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
+          cp assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+          done
 
       - name: Add location permissions
         run: |
