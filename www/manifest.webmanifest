@@ -1,7 +1,7 @@
 {
-  "name": "Flight Radar Prototype",
-  "short_name": "Flight Radar",
-  "description": "Live aircraft around Indian cities — tap a plane for details, photos and simulated pilot voices.",
+  "name": "TrackBharat",
+  "short_name": "TrackBharat",
+  "description": "Live flights, buses, trains and ships across India — tap any vehicle for details, save watches and get alerts.",
   "id": ".",
   "start_url": ".",
   "scope": ".",
