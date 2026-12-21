@@ -13,7 +13,7 @@
 //
 // Usage: node export-www.mjs   (after building the artifact)
 // No APK is built by this script.
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -133,6 +133,23 @@ for (const f of ["icon-192.png", "icon-512.png", "icon-maskable-512.png"]) {
   const src = join(artifact, "client", "src", "assets", f);
   if (existsSync(src)) cpSync(src, join(www, f));
 }
+// Android launcher icons: the workflow copies
+// www/assets/icon/ic_launcher-<density>.png into the mipmap
+// folders. The rmSync above wipes www, so restore them from the
+// kept source in ../assets/icon on every export — a missing file
+// here fails the GitHub Actions build (cp: cannot stat).
+const iconSrc = join(here, "assets", "icon");
+const iconDst = join(www, "assets", "icon");
+mkdirSync(iconDst, { recursive: true });
+for (const d of ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]) {
+  const f = `ic_launcher-${d}.png`;
+  const src = join(iconSrc, f);
+  if (!existsSync(src)) {
+    console.error(`Launcher icon missing: ${src} — refusing to export.`);
+    process.exit(1);
+  }
+  cpSync(src, join(iconDst, f));
+}
 
 let html = readFileSync(join(www, "index.html"), "utf8");
 const link = html.match(/<link rel="stylesheet"[^>]*href="\.\/assets\/([^"]+\.css)"[^>]*>/);
@@ -168,6 +185,11 @@ if (/dvh/.test(html.replace(/height: 100vh; height: 100dvh;/g, ""))) {
 const js = readdirSync(join(www, "assets")).find((f) => f.endsWith(".js"));
 const jsText = js ? readFileSync(join(www, "assets", js), "utf8") : "";
 if (!jsText.includes("plane-marker")) problems.push("plane-marker missing from JS bundle");
+for (const d of ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]) {
+  if (!existsSync(join(www, "assets", "icon", `ic_launcher-${d}.png`))) {
+    problems.push(`launcher icon missing: ic_launcher-${d}.png`);
+  }
+}
 const assets = readdirSync(join(www, "assets")).length;
 console.log(
   `www exported: ${assets} assets, CSS inlined (${(css.length / 1024).toFixed(0)} KB), ` +
