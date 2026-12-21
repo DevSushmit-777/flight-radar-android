@@ -198,12 +198,11 @@ if (/dvh/.test(html.replace(/height: 100vh; height: 100dvh;/g, ""))) {
 const js = readdirSync(join(www, "assets")).find((f) => f.endsWith(".js"));
 const jsText = js ? readFileSync(join(www, "assets", js), "utf8") : "";
 if (!jsText.includes("plane-marker")) problems.push("plane-marker missing from JS bundle");
-// Boot fallback (v1.0.50 all-black): the inline loading screen +
-// watchdog must be in the exported HTML, and the module script it
-// watches must actually exist in www — a missing/truncated bundle
-// is exactly what renders as a silent black page on device.
-if (!html.includes('id="fr-boot"')) problems.push("boot loading screen missing from index.html");
-if (!html.includes("__FR_BOOTED__")) problems.push("boot watchdog missing from index.html");
+// No boot/loading overlay (removed 2026-12-21: it could stick
+// over a working app on web). The app renders directly on the
+// navy background; the module script must exist in www — a
+// missing/truncated bundle renders as a silent black page.
+if (html.includes("fr-boot")) problems.push("boot loading overlay still in index.html");
 const scriptSrc = html.match(/<script type="module"[^>]*src="\.\/assets\/([^"]+\.js)"/)?.[1];
 if (!scriptSrc) problems.push("module script tag missing from index.html");
 else if (!existsSync(join(www, "assets", scriptSrc))) {
