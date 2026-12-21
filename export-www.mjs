@@ -159,6 +159,19 @@ if (!link) {
 }
 const cssFile = join(www, "assets", link[1]);
 const css = transformCss(readFileSync(cssFile, "utf8"));
+// A literal </style> inside the CSS would close the inline style
+// element early and dump the rest of the stylesheet into the page
+// as markup — refuse rather than ship a broken/black app.
+if (/<\/style/i.test(css)) {
+  console.error("CSS contains </style> — refusing to export.");
+  process.exit(1);
+}
+const openBraces = (css.match(/{/g) ?? []).length;
+const closeBraces = (css.match(/}/g) ?? []).length;
+if (openBraces !== closeBraces) {
+  console.error(`CSS braces unbalanced (${openBraces} open / ${closeBraces} close) — refusing to export.`);
+  process.exit(1);
+}
 html = html.replace(link[0], `<style>\n${css}\n</style>`);
 rmSync(cssFile); // no external stylesheet remains to fail on device
 
@@ -185,6 +198,22 @@ if (/dvh/.test(html.replace(/height: 100vh; height: 100dvh;/g, ""))) {
 const js = readdirSync(join(www, "assets")).find((f) => f.endsWith(".js"));
 const jsText = js ? readFileSync(join(www, "assets", js), "utf8") : "";
 if (!jsText.includes("plane-marker")) problems.push("plane-marker missing from JS bundle");
+// Boot fallback (v1.0.50 all-black): the inline loading screen +
+// watchdog must be in the exported HTML, and the module script it
+// watches must actually exist in www — a missing/truncated bundle
+// is exactly what renders as a silent black page on device.
+if (!html.includes('id="fr-boot"')) problems.push("boot loading screen missing from index.html");
+if (!html.includes("__FR_BOOTED__")) problems.push("boot watchdog missing from index.html");
+const scriptSrc = html.match(/<script type="module"[^>]*src="\.\/assets\/([^"]+\.js)"/)?.[1];
+if (!scriptSrc) problems.push("module script tag missing from index.html");
+else if (!existsSync(join(www, "assets", scriptSrc))) {
+  problems.push(`module script not in www: assets/${scriptSrc}`);
+} else if (readFileSync(join(www, "assets", scriptSrc), "utf8").length < 100_000) {
+  problems.push(`module script suspiciously small (truncated?): assets/${scriptSrc}`);
+}
+if ((html.match(/<\/style>/g) ?? []).length !== (html.match(/<style[ >]/g) ?? []).length) {
+  problems.push("style tags unbalanced in index.html");
+}
 for (const d of ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]) {
   if (!existsSync(join(www, "assets", "icon", `ic_launcher-${d}.png`))) {
     problems.push(`launcher icon missing: ic_launcher-${d}.png`);
