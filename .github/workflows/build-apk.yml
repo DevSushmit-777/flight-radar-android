@@ -33,21 +33,21 @@ jobs:
       - name: Decode binary assets (voice clips, icons)
         run: |
           find www -name '*.b64' | while read f; do base64 -d "$f" > "${f%.b64}" && rm "$f"; done
-          ls www/assets | wc -l
+          ls www/assets/icon/
 
       - name: Install Capacitor
         run: npm install
 
       - name: Add Android platform
         run: npx cap add android
-        
+
       - name: Set app icon
         run: |
-         for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
-         cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
-         cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
-         cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
-         done
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+            cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
+            cp www/assets/icon/ic_launcher-$d.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+          done
 
       - name: Add location permissions
         run: |
