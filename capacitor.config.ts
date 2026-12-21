@@ -2,7 +2,7 @@ import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
   appId: "com.sushmit.flightradar",
-  appName: "Flight Radar",
+  appName: "TrackBharat",
   webDir: "www",
   backgroundColor: "#071018",
   // Identify the app to tile/data APIs (a bare WebView UA is what
