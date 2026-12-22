@@ -40,7 +40,7 @@ the APK in the cloud — no Android Studio needed on your PC.
 
 ## Updating the app later
 
-Re-export `www/` from the Muse artifact build, commit, push — the
+Re-export `www/` from the web build, commit, push — the
 workflow rebuilds the APK automatically.
 
 ## Play Store path (later)
