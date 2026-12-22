@@ -1,4 +1,6 @@
-# Flight Radar — Android APK via GitHub Actions
+# TrackBharat — Android APK via GitHub Actions
+
+Developer: **Entertain Studio** · Package: `com.entertainstudio.trackbharat`
 
 This folder is a complete Capacitor project. GitHub Actions compiles
 the APK in the cloud — no Android Studio needed on your PC.
@@ -29,8 +31,8 @@ the APK in the cloud — no Android Studio needed on your PC.
   voice clips). It calls adsb.lol, OpenStreetMap tiles, adsbdb and
   Wikimedia Commons directly from the app; no server needed.
   `window.__FR_STANDALONE__` switches the app to direct-API mode.
-- `capacitor.config.ts` — app id `com.sushmit.flightradar`, name
-  "Flight Radar", native HTTP bridge enabled (adsb.lol has no CORS
+- `capacitor.config.ts` — app id `com.entertainstudio.trackbharat`, name
+  "TrackBharat", native HTTP bridge enabled (adsb.lol has no CORS
   headers, so plain WebView fetch would be blocked).
 - `.github/workflows/build-apk.yml` — Node 20 + Java 17 + Android
   SDK, `cap add android`, location permissions injected into the
