@@ -42,7 +42,7 @@ the APK in the cloud — no Android Studio needed on your PC.
   cannot authenticate to Mappls.
 - `.github/workflows/build-play.yml` — manual-only signed Play
   AAB: decodes keystore + Mappls config from GitHub secrets,
-  injects SDK 36 / versionCode 106 / versionName 1.0.106 /
+  injects SDK 36 / current versionCode+versionName (see scripts/inject-android.mjs) /
   Mappls SDK, `gradlew bundleRelease`.
 - `native/mappls/MapplsMapPlugin.java` — native Mappls basemap
   behind the WebView (single map provider in the Play build,
@@ -65,7 +65,7 @@ workflow rebuilds the APK automatically.
    (PowerShell). Never commit the keystore or Mappls config.
 2. Actions → **Build Play AAB (signed)** → Run workflow. Check the
    printed signing SHA-256 matches the Mappls registration.
-3. Download `trackbharat-play-aab-1.0.106`, upload to Play
+3. Download the `trackbharat-play-aab-*` artifact, upload to Play
    Console, enrol in Play App Signing. Keep the upload keystore
    backed up offline — losing it blocks updates.
 - Licences: flight data adsb.lol (ODbL 1.0, attribution in-app),
