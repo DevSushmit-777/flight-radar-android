@@ -22,7 +22,7 @@
 // a debug signature cannot authenticate to Mappls).
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync,
-  readdirSync, writeFileSync,
+  readdirSync, statSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,6 +138,39 @@ public class MainActivity extends BridgeActivity {
 `);
 }
 
+/* ---- Mappls maven repo in settings.gradle (per Mappls v2 docs:
+   pluginManagement + dependencyResolutionManagement; the root
+   build.gradle repositories above are not enough on Gradle 7+
+   templates that restrict project repositories) ---- */
+if (!skipMappls) {
+  const p = join(android, "settings.gradle");
+  if (existsSync(p)) {
+    let s = readFileSync(p, "utf8");
+    if (!s.includes("maven.mappls.com")) {
+      if (/repositories\s*\{/.test(s)) {
+        s = s.replace(/repositories\s*\{/g,
+          "repositories {\n        maven { url 'https://maven.mappls.com/repository/mappls/' }");
+      } else {
+        s += "\ndependencyResolutionManagement {\n    repositories {\n        maven { url 'https://maven.mappls.com/repository/mappls/' }\n    }\n}\n";
+      }
+      write(p, s);
+    }
+  }
+}
+
+/* ---- INTERNET permission (Mappls tiles/auth need it; the
+   Capacitor template normally includes it — enforce anyway) ---- */
+if (!skipMappls) {
+  const p = join(android, "app", "src", "main", "AndroidManifest.xml");
+  let s = read(p);
+  if (!s.includes("android.permission.INTERNET")) {
+    s = mustReplace(s, /<\/manifest>/,
+      '    <uses-permission android:name="android.permission.INTERNET" />\n</manifest>',
+      "INTERNET permission");
+    write(p, s);
+  }
+}
+
 /* ---- Mappls config files -> app module root (per Mappls docs) ---- */
 if (!skipMappls) {
   const configDir = process.env.MAPPLS_CONFIG_DIR
@@ -145,16 +178,24 @@ if (!skipMappls) {
   const files = existsSync(configDir)
     ? readdirSync(configDir).filter((f) => /\.a\.(conf|olf)$/.test(f))
     : [];
-  const hasConf = files.some((f) => f.endsWith(".a.conf"));
-  const hasOlf = files.some((f) => f.endsWith(".a.olf"));
-  if (!hasConf || !hasOlf) {
+  const conf = files.find((f) => f.endsWith(".a.conf"));
+  const olf = files.find((f) => f.endsWith(".a.olf"));
+  if (!conf || !olf) {
     const msg = `Mappls config files (.a.conf + .a.olf) not found in ${configDir}`;
     if (requireConfig) fail(`${msg} — decode the MAPPLS_* GitHub secrets first`);
     console.warn(`inject-android: WARNING ${msg}; native map will fall back to web tiles`);
   } else {
-    for (const f of files) {
+    // Both files must share one <appId> basename and be
+    // non-empty; an empty/mismatched pair (bad secret decode)
+    // fails auth on device with no build-time sign.
+    if (conf.replace(/\.a\.conf$/, "") !== olf.replace(/\.a\.olf$/, "")) {
+      fail(`Mappls config basename mismatch: ${conf} vs ${olf}`);
+    }
+    for (const f of [conf, olf]) {
+      const size = statSync(join(configDir, f)).size;
+      if (size === 0) fail(`Mappls config ${f} is empty — check the MAPPLS_* secret decode`);
       copyFileSync(join(configDir, f), join(android, "app", f));
-      console.log(`copied Mappls config ${f} (contents not printed)`);
+      console.log(`copied Mappls config ${f} (${size} bytes, contents not printed)`);
     }
   }
 }
