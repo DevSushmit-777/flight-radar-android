@@ -84,6 +84,9 @@ public class MapplsMapPlugin extends Plugin {
                                     hasPending ? pendingLon : lon,
                                     hasPending ? pendingZoom : zoom);
                         }
+                        @Override
+                        public void onMapError(int code, String message) {
+                        }
                     });
                 } else {
                     mapView.setVisibility(android.view.View.VISIBLE);
