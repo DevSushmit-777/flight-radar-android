@@ -82,7 +82,10 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew bundleRelease
+        run: |
+          java -version
+          ./gradlew --stop || true
+          ./gradlew bundleRelease -Dorg.gradle.java.home=$JAVA_HOME
 
       - name: Verify AAB exists
         run: |
