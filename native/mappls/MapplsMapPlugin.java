@@ -118,6 +118,11 @@ public class MapplsMapPlugin extends Plugin {
     private double pendingLat = 21.0;
     private double pendingLon = 78.0;
     private double pendingZoom = 5.0;
+    /** Settings Map view: dark/light/grey (radar stops native). */
+    private String desiredView = "light";
+    private String appliedView = null;
+    private String currentStyleName = null;
+    private String availableStyleNames = "";
 
     private void initSdk() throws Exception {
         Context ctx = getActivity().getApplicationContext();
@@ -238,12 +243,23 @@ public class MapplsMapPlugin extends Plugin {
         final double lat = call.getDouble("lat", 21.0);
         final double lon = call.getDouble("lon", 78.0);
         final double zoom = call.getDouble("zoom", 5.0);
+        String view = call.getString("view", "light");
+        desiredView = ("dark".equals(view) || "grey".equals(view))
+                ? view : "light";
         getActivity().runOnUiThread(() -> {
             desiredVisible = true;
             applyCamera(lat, lon, zoom);
             if (styleReady && mapView != null) {
                 revealMap();
-                resolveResult(call, true, "ready", null, null);
+                if (desiredView.equals(appliedView)
+                        || styleLoadRequested) {
+                    resolveResult(call, true, "ready", null, null);
+                } else {
+                    // Live style switch; map stays revealed,
+                    // pending call resolves on style load/error.
+                    pendingStarts.add(call);
+                    loadStyleForView();
+                }
                 return;
             }
             pendingStarts.add(call);
@@ -316,7 +332,7 @@ public class MapplsMapPlugin extends Plugin {
                         mapReady = true;
                         failed = false;
                         applyCamera(pendingLat, pendingLon, pendingZoom);
-                        loadDefaultStyle();
+                        loadStyleForView();
                     }
                     @Override
                     public void onMapError(int code, String message) {
@@ -346,41 +362,67 @@ public class MapplsMapPlugin extends Plugin {
      *  The style list can be empty until the SDK finishes
      *  fetching account config, so retry until the start
      *  timeout instead of failing (or revealing black). */
-    private void loadDefaultStyle() {
-        if (map == null || styleReady || styleLoadRequested) return;
+    private void loadStyleForView() {
+        if (map == null || styleLoadRequested) return;
+        if (styleReady && desiredView.equals(appliedView)) return;
         try {
             List<?> styles = map.getMapplsAvailableStyles();
             MapplsStyle chosen = null;
             MapplsStyle first = null;
+            MapplsStyle def = null;
+            StringBuilder names = new StringBuilder();
+            String[] keys = "dark".equals(desiredView)
+                    ? new String[]{"dark", "night", "black"}
+                    : "grey".equals(desiredView)
+                    ? new String[]{"grey", "gray", "mono", "lite"}
+                    : new String[]{"light", "day", "standard"};
             if (styles != null) {
                 for (Object item : styles) {
                     if (!(item instanceof MapplsStyle)) continue;
                     MapplsStyle style = (MapplsStyle) item;
                     String name = style.getName();
                     if (name == null || name.trim().isEmpty()) continue;
+                    if (names.length() > 0) names.append(",");
+                    names.append(name);
                     if (first == null) first = style;
                     Integer isDefault = style.isDefault();
-                    if (isDefault != null && isDefault == 1) {
-                        chosen = style;
-                        break;
+                    if (isDefault != null && isDefault == 1) def = style;
+                    String lower = name.toLowerCase();
+                    if (chosen == null) {
+                        for (String k : keys) {
+                            if (lower.contains(k)) { chosen = style; break; }
+                        }
                     }
                 }
             }
-            if (chosen == null) chosen = first;
+            availableStyleNames = names.toString();
+            final boolean matched = chosen != null;
+            if (chosen == null) chosen = def != null ? def : first;
+            final String viewToApply = matched ? desiredView : "light";
             if (chosen == null) {
                 Log.w(TAG, "No Mappls styles yet; retrying");
                 scheduleStyleRetry();
                 return;
             }
+            if (styleReady && chosen.getName().equals(currentStyleName)) {
+                appliedView = viewToApply;
+                resolvePending(true, "ready", null, null);
+                return;
+            }
             styleLoadRequested = true;
             String name = chosen.getName();
-            Log.i(TAG, "Loading Mappls style: " + name);
+            Log.i(TAG, "Loading Mappls style: " + name
+                    + " for view " + desiredView
+                    + " available=" + availableStyleNames);
             map.setMapplsStyle(name, new OnStyleLoadListener() {
                 @Override
                 public void onError(String message) {
                     Log.e(TAG, "Style load error: " + message);
                     styleLoadRequested = false;
-                    if (!styleReady) {
+                    if (styleReady) {
+                        // Switch failed: keep previous style/map.
+                        resolvePending(true, "ready", null, null);
+                    } else {
                         failed = true;
                         concealMap();
                         failPending("style", null, message);
@@ -389,11 +431,14 @@ public class MapplsMapPlugin extends Plugin {
                 @Override
                 public void onStyleLoaded(Style style) {
                     Log.i(TAG, "onStyleLoaded");
+                    styleLoadRequested = false;
+                    currentStyleName = name;
+                    appliedView = viewToApply;
                     onStyleReady();
                 }
             });
         } catch (Throwable t) {
-            Log.e(TAG, "loadDefaultStyle failed", t);
+            Log.e(TAG, "loadStyleForView failed", t);
             styleLoadRequested = false;
             scheduleStyleRetry();
         }
@@ -402,7 +447,7 @@ public class MapplsMapPlugin extends Plugin {
     private void scheduleStyleRetry() {
         cancelStyleRetry();
         styleRetry = () -> {
-            if (mapReady && !styleReady && !failed) loadDefaultStyle();
+            if (mapReady && !styleReady && !failed) loadStyleForView();
         };
         handler.postDelayed(styleRetry, STYLE_RETRY_MS);
     }
@@ -416,7 +461,6 @@ public class MapplsMapPlugin extends Plugin {
 
     /** Single finish line for start(): style is painting. */
     private void onStyleReady() {
-        if (styleReady) return;
         styleReady = true;
         failed = false;
         cancelStyleRetry();
@@ -467,6 +511,11 @@ public class MapplsMapPlugin extends Plugin {
         ret.put("stage", stage);
         if (code != null) ret.put("code", code);
         if (message != null) ret.put("message", message);
+        ret.put("view", desiredView);
+        if (appliedView != null) ret.put("appliedView", appliedView);
+        if (currentStyleName != null) ret.put("styleName", currentStyleName);
+        if (!availableStyleNames.isEmpty())
+            ret.put("availableStyles", availableStyleNames);
         call.resolve(ret);
     }
 
@@ -488,6 +537,8 @@ public class MapplsMapPlugin extends Plugin {
         mapReady = false;
         styleReady = false;
         styleLoadRequested = false;
+        appliedView = null;
+        currentStyleName = null;
     }
 
     @PluginMethod
