@@ -98,10 +98,11 @@ jobs:
           ls -lh "$AAB"
           unzip -l "$AAB" | head -30
 
+      - name: Read app version
+        id: ver
+        run: echo "v=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Upload AAB
         uses: actions/upload-artifact@v4
         with:
-          name: trackbharat-play-aab-1.0.106
-          path: |
-            android/app/build/outputs/bundle/release/app-release.aab
-            android/app/build/outputs/apk/release/app-release.apk
+          name: trackbharat-play-aab-${{ steps.ver.outputs.v }}
