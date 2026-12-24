@@ -1,6 +1,6 @@
 {
   "name": "trackbharat-android",
-  "version": "1.0.116",
+  "version": "1.0.117",
   "private": true,
   "description": "TrackBharat by Entertain Studio \u2014 Capacitor Android wrapper around the standalone web bundle in www/",
   "scripts": {
