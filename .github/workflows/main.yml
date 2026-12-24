@@ -75,6 +75,11 @@ jobs:
       - name: Sync web bundle
         run: npx cap sync android
 
+      - name: Decode base64 web assets
+        run: |
+          find www -name '*.b64' | while read f; do base64 -d "$f" > "${f%.b64}" && rm "$f"; done
+          ls www/assets/plane-*.png
+
       - name: Build signed release AAB
         working-directory: android
         env:
