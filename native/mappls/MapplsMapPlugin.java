@@ -123,6 +123,12 @@ public class MapplsMapPlugin extends Plugin {
     private String appliedView = null;
     private String currentStyleName = null;
     private String availableStyleNames = "";
+    /** Actual loaded style's view (may differ from desired
+     *  when the account lacks that style). */
+    private String styleView = null;
+    /** Tint fallback overlay between map and WebView. */
+    private View tintView;
+    private String overlayMode = "none";
 
     private void initSdk() throws Exception {
         Context ctx = getActivity().getApplicationContext();
@@ -166,6 +172,50 @@ public class MapplsMapPlugin extends Plugin {
         }
     }
 
+    /** Dark/Grey must visibly work even without the paid
+     *  Mappls night/grey account styles: tint the basemap
+     *  only (markers/UI live in the WebView above). Real
+     *  matching style disables the tint (no double-dark). */
+    private void applyTint() {
+        try {
+            if (tintView == null) return;
+            boolean needDark = "dark".equals(desiredView)
+                    && !"dark".equals(styleView);
+            boolean needGrey = "grey".equals(desiredView)
+                    && !"grey".equals(styleView);
+            if (needDark) {
+                tintView.setBackgroundColor(
+                        Color.argb(150, 3, 8, 20));
+                overlayMode = "dark-tint";
+            } else if (needGrey) {
+                tintView.setBackgroundColor(
+                        Color.argb(115, 128, 128, 128));
+                overlayMode = "grey-tint";
+            } else {
+                tintView.setBackgroundColor(Color.TRANSPARENT);
+                overlayMode = "none";
+            }
+            tintView.setVisibility(desiredVisible && revealed
+                    && !"none".equals(overlayMode)
+                    ? View.VISIBLE : View.GONE);
+        } catch (Throwable t) {
+            Log.w(TAG, "applyTint failed", t);
+        }
+    }
+
+    private void ensureTintView(ViewGroup parent) {
+        if (tintView != null && tintView.getParent() == parent) return;
+        tintView = new View(getActivity());
+        tintView.setClickable(false);
+        tintView.setFocusable(false);
+        tintView.setElevation(0.5f);
+        tintView.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        tintView.setVisibility(View.GONE);
+        parent.addView(tintView, Math.min(1, parent.getChildCount()));
+    }
+
     /** Style loaded: only now may the WebView go transparent. */
     private void revealMap() {
         if (!desiredVisible) return;
@@ -179,6 +229,7 @@ public class MapplsMapPlugin extends Plugin {
             webView.setLayerType(View.LAYER_TYPE_NONE, null);
             webView.setBackgroundColor(Color.TRANSPARENT);
             fixZOrder();
+            applyTint();
         } catch (Throwable t) {
             Log.w(TAG, "revealMap failed", t);
         }
@@ -188,6 +239,7 @@ public class MapplsMapPlugin extends Plugin {
         revealed = false;
         try {
             if (mapView != null) mapView.setVisibility(View.GONE);
+            if (tintView != null) tintView.setVisibility(View.GONE);
             WebView webView = getBridge().getWebView();
             webView.setBackgroundColor(OPAQUE_BG);
             webView.setLayerType(View.LAYER_TYPE_NONE, null);
@@ -249,6 +301,7 @@ public class MapplsMapPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             desiredVisible = true;
             applyCamera(lat, lon, zoom);
+            applyTint();
             if (styleReady && mapView != null) {
                 revealMap();
                 if (desiredView.equals(appliedView)) {
@@ -301,6 +354,7 @@ public class MapplsMapPlugin extends Plugin {
                 }
                 mapView.setBackgroundColor(MAP_BG);
                 parent.addView(mapView, 0);
+                ensureTintView(parent);
                 webView.setBackgroundColor(OPAQUE_BG);
                 mapView.requestLayout();
                 parent.requestLayout();
@@ -424,7 +478,9 @@ public class MapplsMapPlugin extends Plugin {
                 return;
             }
             if (styleReady && chosen.getName().equals(currentStyleName)) {
-                appliedView = viewToApply;
+                styleView = viewToApply;
+                appliedView = desiredView;
+                applyTint();
                 resolvePending(true, "ready", null, null);
                 return;
             }
@@ -459,7 +515,9 @@ public class MapplsMapPlugin extends Plugin {
                     Log.i(TAG, "onStyleLoaded");
                     styleLoadRequested = false;
                     currentStyleName = name;
-                    appliedView = viewToApply;
+                    styleView = viewToApply;
+                    appliedView = desiredView;
+                    applyTint();
                     onStyleReady();
                 }
             });
@@ -579,6 +637,8 @@ public class MapplsMapPlugin extends Plugin {
         if (code != null) ret.put("code", code);
         if (message != null) ret.put("message", message);
         ret.put("view", desiredView);
+        ret.put("overlay", overlayMode);
+        if (styleView != null) ret.put("styleView", styleView);
         if (appliedView != null) ret.put("appliedView", appliedView);
         if (currentStyleName != null) ret.put("styleName", currentStyleName);
         if (!availableStyleNames.isEmpty())
@@ -598,6 +658,15 @@ public class MapplsMapPlugin extends Plugin {
             try { mapView.onPause(); } catch (Throwable ignored) { }
             try { mapView.onStop(); } catch (Throwable ignored) { }
             try { mapView.onDestroy(); } catch (Throwable ignored) { }
+            if (tintView != null) {
+                try {
+                    ViewGroup p = (ViewGroup) tintView.getParent();
+                    if (p != null) p.removeView(tintView);
+                } catch (Throwable ignored) { }
+                tintView = null;
+            }
+            overlayMode = "none";
+            styleView = null;
             mapView = null;
             map = null;
         }
