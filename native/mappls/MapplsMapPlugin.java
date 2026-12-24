@@ -118,6 +118,19 @@ public class MapplsMapPlugin extends Plugin {
     private double pendingLat = 21.0;
     private double pendingLon = 78.0;
     private double pendingZoom = 5.0;
+    /** Native-side camera coalescing: JS sends every paint frame;
+     *  only the latest camera is applied, once per UI frame, so
+     *  superseded cameras never reach the GL thread and sends are
+     *  not serialised by bridge round-trip (basemap stepping). */
+    private boolean cameraApplyPosted = false;
+    private final Runnable cameraApply = () -> {
+        cameraApplyPosted = false;
+        try {
+            applyCamera(pendingLat, pendingLon, pendingZoom);
+        } catch (Throwable ignored) {
+            // Next frame retries.
+        }
+    };
     /** Settings Map view: dark/light/grey (radar stops native). */
     private String desiredView = "light";
     private String appliedView = null;
@@ -682,14 +695,15 @@ public class MapplsMapPlugin extends Plugin {
         final double lat = call.getDouble("lat", pendingLat);
         final double lon = call.getDouble("lon", pendingLon);
         final double zoom = call.getDouble("zoom", pendingZoom);
-        getActivity().runOnUiThread(() -> {
-            try {
-                applyCamera(lat, lon, zoom);
-            } catch (Throwable ignored) {
-                // Next frame retries.
-            }
-            call.resolve();
-        });
+        // Store latest only; apply once per UI frame (coalesced).
+        pendingLat = sanitize(lat, pendingLat, -85.0, 85.0);
+        pendingLon = sanitize(lon, pendingLon, -180.0, 180.0);
+        pendingZoom = sanitize(zoom, pendingZoom, MIN_ZOOM, MAX_ZOOM);
+        if (!cameraApplyPosted) {
+            cameraApplyPosted = true;
+            handler.post(cameraApply);
+        }
+        call.resolve();
     }
 
     @PluginMethod
