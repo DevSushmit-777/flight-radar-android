@@ -251,13 +251,16 @@ public class MapplsMapPlugin extends Plugin {
             applyCamera(lat, lon, zoom);
             if (styleReady && mapView != null) {
                 revealMap();
-                if (desiredView.equals(appliedView)
-                        || styleLoadRequested) {
+                if (desiredView.equals(appliedView)) {
                     resolveResult(call, true, "ready", null, null);
                 } else {
-                    // Live style switch; map stays revealed,
-                    // pending call resolves on style load/error.
+                    // Live style switch; map stays revealed.
+                    // Queue even if a switch is already in
+                    // flight: onStyleReady loads the newest
+                    // desired view next, so rapid Dark->Grey->
+                    // Light taps land on the last choice.
                     pendingStarts.add(call);
+                    armStartTimeout();
                     loadStyleForView();
                 }
                 return;
@@ -374,26 +377,42 @@ public class MapplsMapPlugin extends Plugin {
             String[] keys = "dark".equals(desiredView)
                     ? new String[]{"dark", "night", "black"}
                     : "grey".equals(desiredView)
-                    ? new String[]{"grey", "gray", "mono", "lite"}
+                    ? new String[]{"grey", "gray", "grayscale",
+                            "mono", "lite"}
                     : new String[]{"light", "day", "standard"};
+            // Style `name` can be an opaque id; the human
+            // label ("Night Mode", "Grey Mode") lives in
+            // displayName/description (Mappls Map Style docs),
+            // so match against all three. Keyword priority
+            // first: a real "grey" beats a "lite" light style.
+            List<MapplsStyle> usable = new ArrayList<>();
+            List<String> haystacks = new ArrayList<>();
             if (styles != null) {
                 for (Object item : styles) {
                     if (!(item instanceof MapplsStyle)) continue;
                     MapplsStyle style = (MapplsStyle) item;
                     String name = style.getName();
                     if (name == null || name.trim().isEmpty()) continue;
+                    String display = styleText(style,
+                            "getDisplayName", "getDescription");
                     if (names.length() > 0) names.append(",");
-                    names.append(name);
+                    names.append(display.isEmpty()
+                            ? name : name + "(" + display + ")");
                     if (first == null) first = style;
                     Integer isDefault = style.isDefault();
                     if (isDefault != null && isDefault == 1) def = style;
-                    String lower = name.toLowerCase();
-                    if (chosen == null) {
-                        for (String k : keys) {
-                            if (lower.contains(k)) { chosen = style; break; }
-                        }
+                    usable.add(style);
+                    haystacks.add((name + " " + display).toLowerCase());
+                }
+            }
+            for (String k : keys) {
+                for (int i = 0; i < usable.size(); i++) {
+                    if (haystacks.get(i).contains(k)) {
+                        chosen = usable.get(i);
+                        break;
                     }
                 }
+                if (chosen != null) break;
             }
             availableStyleNames = names.toString();
             final boolean matched = chosen != null;
@@ -420,7 +439,14 @@ public class MapplsMapPlugin extends Plugin {
                     Log.e(TAG, "Style load error: " + message);
                     styleLoadRequested = false;
                     if (styleReady) {
-                        // Switch failed: keep previous style/map.
+                        // Switch failed: keep previous style/map,
+                        // unless the user already picked a newer
+                        // view while this load was in flight.
+                        if (!desiredView.equals(appliedView)
+                                && !desiredView.equals(viewToApply)) {
+                            loadStyleForView();
+                            if (styleLoadRequested) return;
+                        }
                         resolvePending(true, "ready", null, null);
                     } else {
                         failed = true;
@@ -444,10 +470,31 @@ public class MapplsMapPlugin extends Plugin {
         }
     }
 
+    /** Reflective displayName/description read: compile-safe
+     *  if a future SDK renames the getters. */
+    private String styleText(MapplsStyle style, String... methods) {
+        StringBuilder out = new StringBuilder();
+        for (String method : methods) {
+            try {
+                Object value = style.getClass()
+                        .getMethod(method).invoke(style);
+                if (value != null && !String.valueOf(value).trim().isEmpty()) {
+                    if (out.length() > 0) out.append(" ");
+                    out.append(String.valueOf(value).trim());
+                }
+            } catch (Throwable ignored) { }
+        }
+        return out.toString();
+    }
+
     private void scheduleStyleRetry() {
         cancelStyleRetry();
         styleRetry = () -> {
-            if (mapReady && !styleReady && !failed) loadStyleForView();
+            if (mapReady && !failed
+                    && (!styleReady
+                        || !desiredView.equals(appliedView))) {
+                loadStyleForView();
+            }
         };
         handler.postDelayed(styleRetry, STYLE_RETRY_MS);
     }
@@ -467,19 +514,39 @@ public class MapplsMapPlugin extends Plugin {
         // Style loading can reset the camera; reapply ours.
         applyCamera(pendingLat, pendingLon, pendingZoom);
         revealMap();
+        // User picked a newer Map view while this style was
+        // loading: load that one next and keep pending calls
+        // queued until it lands (or proves unavailable, which
+        // resolves via the same-style branch in
+        // loadStyleForView).
+        if (desiredVisible && appliedView != null
+                && !desiredView.equals(appliedView)
+                && !styleLoadRequested) {
+            loadStyleForView();
+            if (!pendingStarts.isEmpty()) armStartTimeout();
+            return;
+        }
         resolvePending(true, "ready", null, null);
     }
 
     private void armStartTimeout() {
         cancelStartTimeout();
         startTimeout = () -> {
-            if (!styleReady && !pendingStarts.isEmpty()) {
+            if (pendingStarts.isEmpty()) return;
+            if (!styleReady) {
                 Log.e(TAG, "start timed out waiting for style load");
                 failed = true;
                 concealMap();
                 failPending("timeout", null,
                         "No Mappls style loaded within "
                                 + (START_TIMEOUT_MS / 1000) + "s");
+            } else if (!desiredView.equals(appliedView)) {
+                // Style switch hung: keep the working map,
+                // just release the queued calls.
+                Log.e(TAG, "style switch timed out; keeping "
+                        + appliedView);
+                styleLoadRequested = false;
+                resolvePending(true, "ready", null, null);
             }
         };
         handler.postDelayed(startTimeout, START_TIMEOUT_MS);
