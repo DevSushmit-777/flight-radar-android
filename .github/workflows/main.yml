@@ -85,7 +85,7 @@ jobs:
         run: |
           java -version
           ./gradlew --stop || true
-          ./gradlew bundleRelease -Dorg.gradle.java.home=$JAVA_HOME
+          ./gradlew bundleRelease assembleRelease -Dorg.gradle.java.home=$JAVA_HOME
 
       - name: Verify AAB exists
         run: |
@@ -97,4 +97,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: trackbharat-play-aab-1.0.106
-          path: android/app/build/outputs/bundle/release/app-release.aab
+          path: |
+            android/app/build/outputs/bundle/release/app-release.aab
+            android/app/build/outputs/apk/release/app-release.apk
