@@ -72,13 +72,13 @@ jobs:
       - name: Inject SDK 36 / version 106 / Mappls / signing
         run: node scripts/inject-android.mjs --require-mappls-config
 
-      - name: Sync web bundle
-        run: npx cap sync android
-
       - name: Decode base64 web assets
         run: |
           find www -name '*.b64' | while read f; do base64 -d "$f" > "${f%.b64}" && rm "$f"; done
           ls www/assets/plane-*.png
+          
+      - name: Sync web bundle
+        run: npx cap sync android
 
       - name: Build signed release AAB
         working-directory: android
