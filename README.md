@@ -27,31 +27,49 @@ the APK in the cloud — no Android Studio needed on your PC.
 
 ## What's inside
 
-- `www/` — standalone web bundle (5.9 MB incl. bundled pilot/ATC
-  voice clips). It calls adsb.lol, OpenStreetMap tiles, adsbdb and
-  Wikimedia Commons directly from the app; no server needed.
+- `www/` — standalone web bundle (incl. bundled pilot/ATC voice
+  clips). It calls adsb.lol and Wikimedia Commons directly from
+  the app; no server needed. Flights only for the first Play
+  release — buses/trains/ships show "Coming soon".
   `window.__FR_STANDALONE__` switches the app to direct-API mode.
 - `capacitor.config.ts` — app id `com.entertainstudio.trackbharat`, name
   "TrackBharat", native HTTP bridge enabled (adsb.lol has no CORS
   headers, so plain WebView fetch would be blocked).
-- `.github/workflows/build-apk.yml` — Node 20 + Java 17 + Android
-  SDK, `cap add android`, location permissions injected into the
-  manifest, `gradlew assembleDebug`, APK uploaded as artifact.
+- `.github/workflows/build-apk.yml` — Node 22 + Java 21 +
+  Capacitor 8 (SDK 36), `cap add android`, location permissions,
+  `scripts/inject-android.mjs --skip-mappls`, `assembleDebug`.
+  Debug builds show the web fallback tiles: a debug signature
+  cannot authenticate to Mappls.
+- `.github/workflows/build-play.yml` — manual-only signed Play
+  AAB: decodes keystore + Mappls config from GitHub secrets,
+  injects SDK 36 / versionCode 106 / versionName 1.0.106 /
+  Mappls SDK, `gradlew bundleRelease`.
+- `native/mappls/MapplsMapPlugin.java` — native Mappls basemap
+  behind the WebView (single map provider in the Play build,
+  Mappls logo/copyright visible). Config files
+  (`<appId>.a.conf` / `.a.olf`) are never committed.
 
 ## Updating the app later
 
 Re-export `www/` from the web build, commit, push — the
 workflow rebuilds the APK automatically.
 
-## Play Store path (later)
+## Play Store path
 
-- Generate a signed release AAB (`gradlew bundleRelease`) with your
-  own keystore; keep the keystore safe — losing it blocks updates.
-- Play Console listing + privacy policy: precise location stays on
-  the phone; only ~1 km-rounded coordinates go to the flight feed.
+1. Add GitHub secrets (Settings → Secrets and variables →
+   Actions): `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
+   `KEY_PASSWORD`, `MAPPLS_A_CONF_BASE64`, `MAPPLS_A_OLF_BASE64`,
+   `MAPPLS_CONFIG_BASENAME` (the part before `.a.conf`, e.g.
+   `app1797968426502i1520707093`). Base64-encode files with
+   `base64 -w0 file` (Linux) / `[Convert]::ToBase64String([IO.File]::ReadAllBytes("file"))`
+   (PowerShell). Never commit the keystore or Mappls config.
+2. Actions → **Build Play AAB (signed)** → Run workflow. Check the
+   printed signing SHA-256 matches the Mappls registration.
+3. Download `trackbharat-play-aab-1.0.106`, upload to Play
+   Console, enrol in Play App Signing. Keep the upload keystore
+   backed up offline — losing it blocks updates.
 - Licences: flight data adsb.lol (ODbL 1.0, attribution in-app),
-  routes adsbdb, map tiles OpenStreetMap — at store scale OSM's tile
-  policy requires your own tile server or a commercial provider,
-  photos are Wikimedia Commons with per-photo credit/licence shown
-  in-app, pilot/ATC voices are simulated ElevenLabs audio disclosed
-  in-app (check your ElevenLabs plan for commercial store use).
+  map © Mappls · CE Info Systems Ltd. (logo/copyright in-app),
+  photos Wikimedia Commons with per-photo credit/licence,
+  pilot/ATC voices are simulated ElevenLabs audio disclosed
+  in-app.
