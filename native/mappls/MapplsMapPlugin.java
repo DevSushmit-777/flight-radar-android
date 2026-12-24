@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.WebView;
@@ -46,12 +47,28 @@ import java.util.List;
  * create (MapView construction/lifecycle), map-error
  * (onMapError from the SDK, code = SDK error code), timeout
  * (neither callback within 20s), no-parent.
+ *
+ * Never-black rule (device report 2026-12-24: all black screen):
+ * the WebView stays OPAQUE and in front while the map starts,
+ * so the web fallback UI (starting / unavailable panel, flight
+ * markers, chrome) is always visible. Transparency is applied
+ * only in revealMap(), after onMapReady plus a short paint
+ * grace, and every failure/stop path calls concealMap() to
+ * hide the native surface and restore the opaque WebView. The
+ * MapView's SurfaceView is explicitly kept behind the window
+ * (never z-order-on-top / media-overlay), which is what let
+ * its black GL surface cover the whole UI.
  */
 @CapacitorPlugin(name = "MapplsMap")
 public class MapplsMapPlugin extends Plugin {
 
     private static final String TAG = "TrackBharatMappls";
     private static final long START_TIMEOUT_MS = 20_000;
+    // After onMapReady, keep the opaque fallback UI up briefly
+    // while the first tiles paint, so the reveal never shows a
+    // black/blank GL surface.
+    private static final long REVEAL_GRACE_MS = 700;
+    private static final int OPAQUE_BG = Color.parseColor("#071018");
 
     // JS camera zoom uses 512px-tile Web-Mercator (world =
     // 512 * 2^zoom), the same convention as Mapbox-derived SDKs,
@@ -62,6 +79,7 @@ public class MapplsMapPlugin extends Plugin {
     private MapView mapView;
     private MapplsMap map;
     private boolean ready = false;
+    private boolean revealed = false;
     private boolean failed = false;
     private final List<PluginCall> pendingStarts = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -95,6 +113,76 @@ public class MapplsMapPlugin extends Plugin {
         Log.i(TAG, "Mappls.getInstance() done");
     }
 
+    /**
+     * Keep the native map behind the WebView: MapView at the
+     * back, WebView brought to front, and the MapView's inner
+     * SurfaceView never on top of the window. A SurfaceView
+     * with z-order-on-top/media-overlay composites its (black,
+     * until tiles paint) surface over the whole UI.
+     */
+    private void fixZOrder() {
+        try {
+            WebView webView = getBridge().getWebView();
+            if (mapView != null) {
+                mapView.setElevation(0f);
+                keepSurfacesBehind(mapView);
+            }
+            webView.setElevation(1f);
+            webView.bringToFront();
+        } catch (Throwable t) {
+            Log.w(TAG, "fixZOrder failed", t);
+        }
+    }
+
+    private void keepSurfacesBehind(View view) {
+        if (view instanceof SurfaceView) {
+            SurfaceView surface = (SurfaceView) view;
+            surface.setZOrderOnTop(false);
+            surface.setZOrderMediaOverlay(false);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                keepSurfacesBehind(group.getChildAt(i));
+            }
+        }
+    }
+
+    /** Map is ready: only now may the WebView go transparent. */
+    private void revealMap() {
+        revealed = true;
+        try {
+            if (mapView != null) mapView.setVisibility(View.VISIBLE);
+            WebView webView = getBridge().getWebView();
+            // Transparent WebView over a SurfaceView needs a
+            // hardware layer on several OEM WebViews, else it
+            // composites as solid black.
+            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            webView.setBackgroundColor(Color.TRANSPARENT);
+            fixZOrder();
+        } catch (Throwable t) {
+            Log.w(TAG, "revealMap failed", t);
+        }
+    }
+
+    /**
+     * Failure/stop: hide the native surface and restore the
+     * opaque WebView so the web fallback UI is what the user
+     * sees — never a black screen.
+     */
+    private void concealMap() {
+        revealed = false;
+        try {
+            if (mapView != null) mapView.setVisibility(View.GONE);
+            WebView webView = getBridge().getWebView();
+            webView.setBackgroundColor(OPAQUE_BG);
+            webView.setLayerType(View.LAYER_TYPE_NONE, null);
+            webView.bringToFront();
+        } catch (Throwable t) {
+            Log.w(TAG, "concealMap failed", t);
+        }
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         final double lat = call.getDouble("lat", 21.0);
@@ -103,7 +191,7 @@ public class MapplsMapPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             applyCamera(lat, lon, zoom);
             if (ready && mapView != null) {
-                mapView.setVisibility(View.VISIBLE);
+                revealMap();
                 resolveResult(call, true, "ready", null, null);
                 return;
             }
@@ -125,6 +213,7 @@ public class MapplsMapPlugin extends Plugin {
                 WebView webView = getBridge().getWebView();
                 ViewGroup parent = (ViewGroup) webView.getParent();
                 if (parent == null) {
+                    concealMap();
                     failPending("no-parent", null, "WebView has no parent view");
                     return;
                 }
@@ -132,14 +221,18 @@ public class MapplsMapPlugin extends Plugin {
                 mapView.setLayoutParams(new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT));
-                // Behind the WebView; the WebView goes
-                // transparent so only UI chrome + markers
-                // paint over the native map.
+                // Behind the WebView, which stays OPAQUE with
+                // the fallback UI visible until onMapReady.
+                // (Going transparent here is what produced the
+                // all-black screen: the not-yet-painting native
+                // surface showed through / over everything.)
+                mapView.setBackgroundColor(Color.parseColor("#e8eef2"));
                 parent.addView(mapView, 0);
-                webView.setBackgroundColor(Color.TRANSPARENT);
+                webView.setBackgroundColor(OPAQUE_BG);
                 mapView.onCreate(null);
                 mapView.onStart();
                 mapView.onResume();
+                fixZOrder();
                 mapView.getMapAsync(new OnMapReadyCallback() {
                     @Override
                     public void onMapReady(MapplsMap mapplsMap) {
@@ -147,14 +240,24 @@ public class MapplsMapPlugin extends Plugin {
                         map = mapplsMap;
                         ready = true;
                         failed = false;
+                        cancelStartTimeout();
                         applyCamera(pendingLat, pendingLon, pendingZoom);
-                        resolvePending(true, "ready", null, null);
+                        // Paint grace behind the still-opaque
+                        // fallback UI, then reveal + resolve so
+                        // the web layer goes transparent only
+                        // once the map is actually showing.
+                        handler.postDelayed(() -> {
+                            if (!ready) return;
+                            revealMap();
+                            resolvePending(true, "ready", null, null);
+                        }, REVEAL_GRACE_MS);
                     }
                     @Override
                     public void onMapError(int code, String message) {
                         Log.e(TAG, "onMapError code=" + code + " message=" + message);
                         ready = false;
                         failed = true;
+                        concealMap();
                         failPending("map-error", String.valueOf(code), message);
                     }
                 });
@@ -164,6 +267,7 @@ public class MapplsMapPlugin extends Plugin {
                 Log.e(TAG, "start failed at stage=" + stage, cause);
                 ready = false;
                 failed = true;
+                concealMap();
                 failPending(stage, cause.getClass().getSimpleName(),
                         String.valueOf(cause.getMessage()));
             }
@@ -176,6 +280,7 @@ public class MapplsMapPlugin extends Plugin {
             if (!ready && !pendingStarts.isEmpty()) {
                 Log.e(TAG, "start timed out waiting for onMapReady/onMapError");
                 failed = true;
+                concealMap();
                 failPending("timeout", null,
                         "No onMapReady/onMapError within " + (START_TIMEOUT_MS / 1000) + "s");
             }
@@ -213,6 +318,7 @@ public class MapplsMapPlugin extends Plugin {
 
     private void teardownMapView() {
         cancelStartTimeout();
+        concealMap();
         if (mapView != null) {
             try {
                 ViewGroup parent = (ViewGroup) mapView.getParent();
@@ -245,14 +351,10 @@ public class MapplsMapPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            try {
-                if (mapView != null) {
-                    mapView.setVisibility(View.GONE);
-                }
-                WebView webView = getBridge().getWebView();
-                webView.setBackgroundColor(Color.parseColor("#071018"));
-            } catch (Throwable ignored) {
-            }
+            // Always safe to call, even if start never
+            // succeeded: hides the native surface and puts the
+            // opaque fallback UI back.
+            concealMap();
             call.resolve();
         });
     }
@@ -281,6 +383,13 @@ public class MapplsMapPlugin extends Plugin {
         super.handleOnResume();
         if (mapView != null) {
             try { mapView.onResume(); } catch (Throwable ignored) { }
+            // Surface is recreated on resume; re-assert z-order
+            // and transparency once it exists again, or keep
+            // the opaque fallback up if the map never readied.
+            handler.post(() -> {
+                if (ready && revealed) revealMap();
+                else if (!ready) concealMap();
+            });
         }
     }
 
