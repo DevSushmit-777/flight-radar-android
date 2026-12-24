@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,9 +19,14 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.mappls.sdk.maps.MapView;
 import com.mappls.sdk.maps.MapplsMap;
+import com.mappls.sdk.maps.MapplsMapOptions;
 import com.mappls.sdk.maps.OnMapReadyCallback;
+import com.mappls.sdk.maps.Style;
+import com.mappls.sdk.maps.camera.CameraPosition;
 import com.mappls.sdk.maps.camera.CameraUpdateFactory;
 import com.mappls.sdk.maps.geometry.LatLng;
+import com.mappls.sdk.maps.style.OnStyleLoadListener;
+import com.mappls.sdk.maps.style.model.MapplsStyle;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -40,65 +46,79 @@ import java.util.List;
  * config files (package + upload-key SHA-256 bound), injected
  * in CI from GitHub secrets; they are never committed.
  *
- * start() resolves only when the SDK reports onMapReady
- * ({ ok: true }) or fails ({ ok: false, stage, code, message })
- * so the web layer can show the real diagnostic instead of a
- * generic "could not start". Stages: init (SDK initialise),
- * create (MapView construction/lifecycle), map-error
- * (onMapError from the SDK, code = SDK error code), timeout
- * (neither callback within 20s), no-parent.
+ * Black-map fix (device report 2026-12-24, 1.0.108): the web UI
+ * was visible with Mappls attribution but the basemap area was
+ * solid black and no error showed. Two causes, both fixed here:
  *
- * Never-black rule (device report 2026-12-24: all black screen):
- * the WebView stays OPAQUE and in front while the map starts,
- * so the web fallback UI (starting / unavailable panel, flight
- * markers, chrome) is always visible. Transparency is applied
- * only in revealMap(), after onMapReady plus a short paint
- * grace, and every failure/stop path calls concealMap() to
- * hide the native surface and restore the opaque WebView. The
- * MapView's SurfaceView is explicitly kept behind the window
- * (never z-order-on-top / media-overlay), which is what let
- * its black GL surface cover the whole UI.
+ * 1. Style never loaded/awaited. onMapReady only means the map
+ *    object exists — it is NOT proof a style/tiles painted.
+ *    The previous code resolved start() on onMapReady + 700ms
+ *    and revealed whatever surface existed (black). Now the
+ *    account's default Mappls style is loaded explicitly via
+ *    setMapplsStyle(name, OnStyleLoadListener) and start()
+ *    resolves only on onStyleLoaded (or the MapView
+ *    did-finish-loading-style callback). A style failure fails
+ *    start() with stage "style"/"style-load" so the web layer
+ *    shows "Map unavailable / Error: style…" with Retry instead
+ *    of silently showing black.
+ *
+ * 2. Surface compositing. The default MapView renders into a
+ *    SurfaceView/GL surface; behind a transparent WebView that
+ *    composites as opaque black on several Android/OEM
+ *    WebViews (forcing LAYER_TYPE_HARDWARE on the WebView made
+ *    it worse). The map is now created with
+ *    MapplsMapOptions.textureMode(true) so it renders into a
+ *    TextureView — a normal view that composites under the
+ *    transparent WebView — with renderSurfaceOnTop(false),
+ *    MapView at parent index 0 / elevation 0, WebView in front
+ *    at elevation 1, and the WebView layer type left at
+ *    LAYER_TYPE_NONE. SurfaceView z-order safeguards remain as
+ *    a fallback if a future SDK ignores texture mode.
+ *
+ * Camera: the initial camera is baked into MapplsMapOptions,
+ * sanitized (lat [-85,85], lon [-180,180], zoom [3,17],
+ * NaN/infinity replaced), and reapplied after the style loads
+ * in case style loading resets it. JS zoom uses 512px-tile
+ * Web-Mercator, the Mapbox-derived convention, so ZOOM_OFFSET
+ * stays 0; verify marker/basemap scale on device.
+ *
+ * Never-black rule: the WebView stays OPAQUE with the fallback
+ * UI visible until the style has loaded; every failure/stop
+ * path calls concealMap() to hide the native surface and
+ * restore the opaque WebView.
  */
 @CapacitorPlugin(name = "MapplsMap")
 public class MapplsMapPlugin extends Plugin {
 
     private static final String TAG = "TrackBharatMappls";
     private static final long START_TIMEOUT_MS = 20_000;
-    // After onMapReady, keep the opaque fallback UI up briefly
-    // while the first tiles paint, so the reveal never shows a
-    // black/blank GL surface.
-    private static final long REVEAL_GRACE_MS = 700;
+    private static final long STYLE_RETRY_MS = 1_500;
     private static final int OPAQUE_BG = Color.parseColor("#071018");
-
-    // JS camera zoom uses 512px-tile Web-Mercator (world =
-    // 512 * 2^zoom), the same convention as Mapbox-derived SDKs,
-    // so the offset should be 0. Verify on device: if markers sit
-    // at exactly half/double scale vs the basemap, set ±1 here.
+    private static final int MAP_BG = Color.parseColor("#e8eef2");
     private static final double ZOOM_OFFSET = 0.0;
+    private static final double MIN_ZOOM = 3.0;
+    private static final double MAX_ZOOM = 17.0;
 
     private MapView mapView;
     private MapplsMap map;
-    private boolean ready = false;
+    /** Map object exists (onMapReady). Not safe to reveal yet. */
+    private boolean mapReady = false;
+    /** Style loaded: the only state safe to reveal/resolve. */
+    private boolean styleReady = false;
+    private boolean styleLoadRequested = false;
     private boolean revealed = false;
     private boolean failed = false;
+    /** start() wants the map shown; stop() clears this so a
+     *  style finishing late never reveals over another mode. */
+    private boolean desiredVisible = false;
     private final List<PluginCall> pendingStarts = new ArrayList<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable startTimeout;
+    private Runnable styleRetry;
     private double pendingLat = 21.0;
     private double pendingLon = 78.0;
     private double pendingZoom = 5.0;
-    private boolean hasPending = false;
 
-    /**
-     * Initialise the Mappls SDK before any MapView exists.
-     * Mappls docs: "You cannot use the Mappls Map Mobile SDK
-     * without these function calls" — Mappls.getInstance(context)
-     * must run before using the map; creating a MapView first
-     * throws. Called reflectively so the build still compiles if
-     * a future SDK renames/removes the entry point (config-file
-     * auth may then auto-initialise); a present-but-throwing
-     * getInstance is a real failure and is reported.
-     */
     private void initSdk() throws Exception {
         Context ctx = getActivity().getApplicationContext();
         Class<?> cls;
@@ -113,13 +133,6 @@ public class MapplsMapPlugin extends Plugin {
         Log.i(TAG, "Mappls.getInstance() done");
     }
 
-    /**
-     * Keep the native map behind the WebView: MapView at the
-     * back, WebView brought to front, and the MapView's inner
-     * SurfaceView never on top of the window. A SurfaceView
-     * with z-order-on-top/media-overlay composites its (black,
-     * until tiles paint) surface over the whole UI.
-     */
     private void fixZOrder() {
         try {
             WebView webView = getBridge().getWebView();
@@ -148,16 +161,17 @@ public class MapplsMapPlugin extends Plugin {
         }
     }
 
-    /** Map is ready: only now may the WebView go transparent. */
+    /** Style loaded: only now may the WebView go transparent. */
     private void revealMap() {
+        if (!desiredVisible) return;
         revealed = true;
         try {
             if (mapView != null) mapView.setVisibility(View.VISIBLE);
             WebView webView = getBridge().getWebView();
-            // Transparent WebView over a SurfaceView needs a
-            // hardware layer on several OEM WebViews, else it
-            // composites as solid black.
-            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            // TextureView under a transparent WebView composites
+            // as a normal view; a forced hardware layer on the
+            // WebView is what turned its alpha black on device.
+            webView.setLayerType(View.LAYER_TYPE_NONE, null);
             webView.setBackgroundColor(Color.TRANSPARENT);
             fixZOrder();
         } catch (Throwable t) {
@@ -165,11 +179,6 @@ public class MapplsMapPlugin extends Plugin {
         }
     }
 
-    /**
-     * Failure/stop: hide the native surface and restore the
-     * opaque WebView so the web fallback UI is what the user
-     * sees — never a black screen.
-     */
     private void concealMap() {
         revealed = false;
         try {
@@ -183,26 +192,70 @@ public class MapplsMapPlugin extends Plugin {
         }
     }
 
+    private int dp(float value) {
+        float density = getActivity().getResources()
+                .getDisplayMetrics().density;
+        return Math.round(value * density);
+    }
+
+    private MapplsMapOptions buildOptions() {
+        CameraPosition camera = new CameraPosition.Builder()
+                .target(new LatLng(pendingLat, pendingLon))
+                .zoom(pendingZoom + ZOOM_OFFSET)
+                .bearing(0.0)
+                .tilt(0.0)
+                .build();
+        // Logo bottom-start, attribution bottom-end, lifted
+        // above the web bottom bar / mascot. Never hidden.
+        int bottom = dp(96);
+        MapplsMapOptions options = MapplsMapOptions
+                .createFromAttributes(getActivity())
+                .camera(camera)
+                .textureMode(true)
+                .translucentTextureSurface(false)
+                .foregroundLoadColor(MAP_BG)
+                .logoEnabled(true)
+                .logoGravity(Gravity.BOTTOM | Gravity.START)
+                .logoMargins(new int[]{dp(8), 0, 0, bottom})
+                .attributionEnabled(true)
+                .attributionGravity(Gravity.BOTTOM | Gravity.END)
+                .attributionMargins(new int[]{0, 0, dp(8), bottom})
+                .compassEnabled(false)
+                .scrollGesturesEnabled(false)
+                .zoomGesturesEnabled(false)
+                .rotateGesturesEnabled(false)
+                .tiltGesturesEnabled(false)
+                .doubleTapGesturesEnabled(false)
+                .quickZoomGesturesEnabled(false)
+                .minZoomPreference(MIN_ZOOM)
+                .maxZoomPreference(MAX_ZOOM);
+        options.renderSurfaceOnTop(false);
+        return options;
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         final double lat = call.getDouble("lat", 21.0);
         final double lon = call.getDouble("lon", 78.0);
         final double zoom = call.getDouble("zoom", 5.0);
         getActivity().runOnUiThread(() -> {
+            desiredVisible = true;
             applyCamera(lat, lon, zoom);
-            if (ready && mapView != null) {
+            if (styleReady && mapView != null) {
                 revealMap();
                 resolveResult(call, true, "ready", null, null);
                 return;
             }
             pendingStarts.add(call);
             if (mapView != null && !failed) {
-                // Creation already in flight; the ready/error/
-                // timeout callback resolves every pending call.
+                // Creation/style load already in flight; keep the
+                // surface visible behind the opaque WebView so
+                // texture rendering can proceed, and let the
+                // style/error/timeout callback resolve the call.
+                mapView.setVisibility(View.VISIBLE);
+                fixZOrder();
                 return;
             }
-            // First attempt, or retry after a failure: tear any
-            // dead MapView down so retry really retries.
             teardownMapView();
             failed = false;
 
@@ -217,18 +270,40 @@ public class MapplsMapPlugin extends Plugin {
                     failPending("no-parent", null, "WebView has no parent view");
                     return;
                 }
-                mapView = new MapView(getActivity());
-                mapView.setLayoutParams(new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
-                // Behind the WebView, which stays OPAQUE with
-                // the fallback UI visible until onMapReady.
-                // (Going transparent here is what produced the
-                // all-black screen: the not-yet-painting native
-                // surface showed through / over everything.)
-                mapView.setBackgroundColor(Color.parseColor("#e8eef2"));
+                mapView = new MapView(getActivity(), buildOptions());
+                if (parent instanceof FrameLayout) {
+                    mapView.setLayoutParams(new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                } else {
+                    mapView.setLayoutParams(new ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                }
+                mapView.setBackgroundColor(MAP_BG);
                 parent.addView(mapView, 0);
                 webView.setBackgroundColor(OPAQUE_BG);
+                mapView.requestLayout();
+                parent.requestLayout();
+
+                // Style/map-load listeners BEFORE getMapAsync so
+                // no callback can be missed.
+                mapView.addOnDidFinishLoadingStyleListener(() -> {
+                    Log.i(TAG, "onDidFinishLoadingStyle");
+                    // Ignore an early callback before the map
+                    // object exists; explicit style loading in
+                    // onMapReady will finish the start then.
+                    if (map != null) onStyleReady();
+                });
+                mapView.addOnDidFailLoadingMapListener(message -> {
+                    Log.e(TAG, "onDidFailLoadingMap: " + message);
+                    if (!styleReady) {
+                        failed = true;
+                        concealMap();
+                        failPending("style-load", null, message);
+                    }
+                });
+
                 mapView.onCreate(null);
                 mapView.onStart();
                 mapView.onResume();
@@ -236,26 +311,18 @@ public class MapplsMapPlugin extends Plugin {
                 mapView.getMapAsync(new OnMapReadyCallback() {
                     @Override
                     public void onMapReady(MapplsMap mapplsMap) {
-                        Log.i(TAG, "onMapReady");
+                        Log.i(TAG, "onMapReady — loading default style");
                         map = mapplsMap;
-                        ready = true;
+                        mapReady = true;
                         failed = false;
-                        cancelStartTimeout();
                         applyCamera(pendingLat, pendingLon, pendingZoom);
-                        // Paint grace behind the still-opaque
-                        // fallback UI, then reveal + resolve so
-                        // the web layer goes transparent only
-                        // once the map is actually showing.
-                        handler.postDelayed(() -> {
-                            if (!ready) return;
-                            revealMap();
-                            resolvePending(true, "ready", null, null);
-                        }, REVEAL_GRACE_MS);
+                        loadDefaultStyle();
                     }
                     @Override
                     public void onMapError(int code, String message) {
                         Log.e(TAG, "onMapError code=" + code + " message=" + message);
-                        ready = false;
+                        mapReady = false;
+                        styleReady = false;
                         failed = true;
                         concealMap();
                         failPending("map-error", String.valueOf(code), message);
@@ -265,7 +332,8 @@ public class MapplsMapPlugin extends Plugin {
             } catch (Throwable t) {
                 Throwable cause = (t.getCause() != null) ? t.getCause() : t;
                 Log.e(TAG, "start failed at stage=" + stage, cause);
-                ready = false;
+                mapReady = false;
+                styleReady = false;
                 failed = true;
                 concealMap();
                 failPending(stage, cause.getClass().getSimpleName(),
@@ -274,15 +342,100 @@ public class MapplsMapPlugin extends Plugin {
         });
     }
 
+    /** Explicitly load the account's default Mappls style.
+     *  The style list can be empty until the SDK finishes
+     *  fetching account config, so retry until the start
+     *  timeout instead of failing (or revealing black). */
+    private void loadDefaultStyle() {
+        if (map == null || styleReady || styleLoadRequested) return;
+        try {
+            List<?> styles = map.getMapplsAvailableStyles();
+            MapplsStyle chosen = null;
+            MapplsStyle first = null;
+            if (styles != null) {
+                for (Object item : styles) {
+                    if (!(item instanceof MapplsStyle)) continue;
+                    MapplsStyle style = (MapplsStyle) item;
+                    String name = style.getName();
+                    if (name == null || name.trim().isEmpty()) continue;
+                    if (first == null) first = style;
+                    Integer isDefault = style.isDefault();
+                    if (isDefault != null && isDefault == 1) {
+                        chosen = style;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) chosen = first;
+            if (chosen == null) {
+                Log.w(TAG, "No Mappls styles yet; retrying");
+                scheduleStyleRetry();
+                return;
+            }
+            styleLoadRequested = true;
+            String name = chosen.getName();
+            Log.i(TAG, "Loading Mappls style: " + name);
+            map.setMapplsStyle(name, new OnStyleLoadListener() {
+                @Override
+                public void onError(String message) {
+                    Log.e(TAG, "Style load error: " + message);
+                    styleLoadRequested = false;
+                    if (!styleReady) {
+                        failed = true;
+                        concealMap();
+                        failPending("style", null, message);
+                    }
+                }
+                @Override
+                public void onStyleLoaded(Style style) {
+                    Log.i(TAG, "onStyleLoaded");
+                    onStyleReady();
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "loadDefaultStyle failed", t);
+            styleLoadRequested = false;
+            scheduleStyleRetry();
+        }
+    }
+
+    private void scheduleStyleRetry() {
+        cancelStyleRetry();
+        styleRetry = () -> {
+            if (mapReady && !styleReady && !failed) loadDefaultStyle();
+        };
+        handler.postDelayed(styleRetry, STYLE_RETRY_MS);
+    }
+
+    private void cancelStyleRetry() {
+        if (styleRetry != null) {
+            handler.removeCallbacks(styleRetry);
+            styleRetry = null;
+        }
+    }
+
+    /** Single finish line for start(): style is painting. */
+    private void onStyleReady() {
+        if (styleReady) return;
+        styleReady = true;
+        failed = false;
+        cancelStyleRetry();
+        // Style loading can reset the camera; reapply ours.
+        applyCamera(pendingLat, pendingLon, pendingZoom);
+        revealMap();
+        resolvePending(true, "ready", null, null);
+    }
+
     private void armStartTimeout() {
         cancelStartTimeout();
         startTimeout = () -> {
-            if (!ready && !pendingStarts.isEmpty()) {
-                Log.e(TAG, "start timed out waiting for onMapReady/onMapError");
+            if (!styleReady && !pendingStarts.isEmpty()) {
+                Log.e(TAG, "start timed out waiting for style load");
                 failed = true;
                 concealMap();
                 failPending("timeout", null,
-                        "No onMapReady/onMapError within " + (START_TIMEOUT_MS / 1000) + "s");
+                        "No Mappls style loaded within "
+                                + (START_TIMEOUT_MS / 1000) + "s");
             }
         };
         handler.postDelayed(startTimeout, START_TIMEOUT_MS);
@@ -297,6 +450,7 @@ public class MapplsMapPlugin extends Plugin {
 
     private void resolvePending(boolean ok, String stage, String code, String message) {
         cancelStartTimeout();
+        cancelStyleRetry();
         List<PluginCall> calls = new ArrayList<>(pendingStarts);
         pendingStarts.clear();
         for (PluginCall c : calls) resolveResult(c, ok, stage, code, message);
@@ -318,6 +472,7 @@ public class MapplsMapPlugin extends Plugin {
 
     private void teardownMapView() {
         cancelStartTimeout();
+        cancelStyleRetry();
         concealMap();
         if (mapView != null) {
             try {
@@ -329,8 +484,10 @@ public class MapplsMapPlugin extends Plugin {
             try { mapView.onDestroy(); } catch (Throwable ignored) { }
             mapView = null;
             map = null;
-            ready = false;
         }
+        mapReady = false;
+        styleReady = false;
+        styleLoadRequested = false;
     }
 
     @PluginMethod
@@ -351,22 +508,26 @@ public class MapplsMapPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            // Always safe to call, even if start never
-            // succeeded: hides the native surface and puts the
-            // opaque fallback UI back.
+            desiredVisible = false;
             concealMap();
             call.resolve();
         });
     }
 
+    private static double sanitize(double value, double fallback,
+                                   double min, double max) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) return fallback;
+        return Math.max(min, Math.min(max, value));
+    }
+
     private void applyCamera(double lat, double lon, double zoom) {
-        pendingLat = lat;
-        pendingLon = lon;
-        pendingZoom = zoom;
-        hasPending = true;
+        pendingLat = sanitize(lat, 21.0, -85.0, 85.0);
+        pendingLon = sanitize(lon, 78.0, -180.0, 180.0);
+        pendingZoom = sanitize(zoom, 5.0, MIN_ZOOM, MAX_ZOOM);
         if (map != null) {
             map.moveCamera(CameraUpdateFactory.newLatLngZoom(
-                    new LatLng(lat, lon), zoom + ZOOM_OFFSET));
+                    new LatLng(pendingLat, pendingLon),
+                    pendingZoom + ZOOM_OFFSET));
         }
     }
 
@@ -383,12 +544,9 @@ public class MapplsMapPlugin extends Plugin {
         super.handleOnResume();
         if (mapView != null) {
             try { mapView.onResume(); } catch (Throwable ignored) { }
-            // Surface is recreated on resume; re-assert z-order
-            // and transparency once it exists again, or keep
-            // the opaque fallback up if the map never readied.
             handler.post(() -> {
-                if (ready && revealed) revealMap();
-                else if (!ready) concealMap();
+                if (styleReady && desiredVisible) revealMap();
+                else if (!styleReady) concealMap();
             });
         }
     }
