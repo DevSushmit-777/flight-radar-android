@@ -15,8 +15,9 @@ const config: CapacitorConfig = {
     CapacitorHttp: { enabled: true },
   },
   android: {
-    // Live data comes from https APIs (adsb.lol, OpenFreeMap vector tiles + Esri satellite imagery,
-    // adsbdb, Wikimedia); no cleartext traffic needed.
+    // Live data comes from https APIs only (adsb.lol flight data,
+    // Wikimedia photos); the basemap is the native Mappls SDK in
+    // the Play build. No cleartext traffic needed.
     allowMixedContent: false,
   },
 };
