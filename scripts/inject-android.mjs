@@ -7,7 +7,7 @@
 //
 // - compile/target SDK 36, min SDK 24 (Capacitor 8 template
 //   values, enforced in variables.gradle)
-// - versionCode 110, versionName 1.0.110
+// - versionCode 111, versionName 1.0.111
 // - Mappls (MapmyIndia) Mobile SDK: maven repo, services Gradle
 //   plugin, BoM + SDK dependency, native plugin source, and the
 //   owner's <appId>.a.conf / <appId>.a.olf config files copied
@@ -22,7 +22,7 @@
 // a debug signature cannot authenticate to Mappls).
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync,
-  readdirSync, statSync, writeFileSync,
+  readdirSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,47 @@ function mustReplace(s, re, replacement, what) {
   return s.replace(re, replacement);
 }
 
+
+/* ---- Decode base64 web assets (www .b64 files) ----
+   The repo stores binary www assets (487 voice mp3s, icons)
+   as *.b64. The Play workflow historically never decoded
+   them, so Hear-pilot mp3s 404'd and voice fell back to
+   silent device TTS. Decode here — this script already runs
+   in the Play workflow before `cap sync` — idempotently:
+   already-decoded trees (local www, workflow decode step)
+   pass through. Fail loudly if voice files are missing. */
+{
+  const www = join(root, "www");
+  let decoded = 0;
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".b64")) {
+        const out = p.slice(0, -4);
+        writeFileSync(out, Buffer.from(readFileSync(p, "utf8"), "base64"));
+        rmSync(p);
+        decoded++;
+      }
+    }
+  };
+  if (!existsSync(www)) fail(`missing ${www}`);
+  walk(www);
+  const assets = join(www, "assets");
+  const mp3s = existsSync(assets)
+    ? readdirSync(assets).filter((f) => f.endsWith(".mp3")) : [];
+  if (mp3s.length < 100) {
+    fail(`voice assets missing after b64 decode: only ${mp3s.length} mp3s in www/assets (expected ~487)`);
+  }
+  // Sample-check mp3 headers (ID3 tag or MPEG frame sync).
+  for (const f of mp3s.slice(0, 8)) {
+    const b = readFileSync(join(assets, f)).subarray(0, 3);
+    const ok = b.toString("latin1") === "ID3" || (b[0] === 0xff && (b[1] & 0xe0) === 0xe0);
+    if (!ok) fail(`voice asset ${f} is not a valid mp3 after decode`);
+  }
+  console.log(`decoded ${decoded} base64 web assets; ${mp3s.length} voice mp3s present`);
+}
+
 /* ---- SDK versions (variables.gradle) ---- */
 {
   const p = join(android, "variables.gradle");
@@ -61,8 +102,8 @@ function mustReplace(s, re, replacement, what) {
 {
   const p = join(android, "app", "build.gradle");
   let s = read(p);
-  s = mustReplace(s, /versionCode\s+\d+/, "versionCode 110", "versionCode");
-  s = mustReplace(s, /versionName\s+"[^"]*"/, 'versionName "1.0.110"', "versionName");
+  s = mustReplace(s, /versionCode\s+\d+/, "versionCode 111", "versionCode");
+  s = mustReplace(s, /versionName\s+"[^"]*"/, 'versionName "1.0.111"', "versionName");
 
   if (!s.includes("signingConfigs")) {
     s = mustReplace(s, /buildTypes\s*\{/, `signingConfigs {
@@ -200,4 +241,4 @@ if (!skipMappls) {
   }
 }
 
-console.log("inject-android: done (SDK 36, versionCode 110, versionName 1.0.110)");
+console.log("inject-android: done (SDK 36, versionCode 111, versionName 1.0.111)");
